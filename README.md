@@ -36,7 +36,7 @@ GEMINI_API_KEY=your_gemini_api_key_here
 ```
 
 To get a Gemini API key:
-1. Go to [Google AI Studio](https://makersuite.google.com/app/apikey)
+1. Go to [Google AI Studio](https://ai.google.dev)
 2. Create a new API key
 3. Copy the key and paste it in your `.env` file
 
@@ -52,12 +52,6 @@ yarn dev
 
 Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
 
-## Available Scripts
-
-- `npm run dev` - Start development server
-- `npm run build` - Build for production
-- `npm run start` - Start production server
-- `npm run lint` - Run ESLint
 
 ## Future Improvements
 
