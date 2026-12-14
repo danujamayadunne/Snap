@@ -3,42 +3,60 @@ import { NextResponse } from 'next/server';
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
+const STYLE_INSTRUCTIONS = {
+    natural: 'Match the exact voice, tone, tense, and rhythm of the existing text seamlessly.',
+    concise: 'Be crisp, direct, and economical with words. Say more with less and avoid filler.',
+    professional: 'Use a polished, articulate, and executive-ready tone with clear structure.',
+    casual: 'Use a warm, conversational, and effortless human tone.',
+    creative: 'Use vivid imagery, engaging cadence, and expressive, original phrasing.',
+    technical: 'Use precise terminology, logical clarity, and structured technical explanations.',
+};
+
 export async function POST(req) {
     try {
-        const { prompt } = await req.json();
+        const { prompt, style = 'natural' } = await req.json();
 
-        if (!prompt) {
+        if (!prompt || !prompt.trim()) {
             return NextResponse.json({ error: 'Prompt is required' }, { status: 400 });
         }
 
-        const systemPrompt = `You are a text completion assistant. Your task is to complete the given text naturally and informatively. Follow these rules:
-        1. DO NOT repeat any part of the input text, even if it seems like a natural continuation
-        2. Start your completion exactly where the input text ends
-        3. If the input ends with a complete word, start with the next word
-        4. If the input ends with a partial word, complete that word first
-        5. Provide factual and accurate information
-        6. Maintain a natural flow and writing style
-        7. Keep the completion concise but informative
-        8. Use same writing style as the input text
-        9. If the input ends with a heading (h1, h2, etc.), start the completion with a proper sentence that introduces or describes the heading topic
-        10. Avoid starting completions with connecting words like "is", "was", "are" unless grammatically necessary
-        11. Ensure the completion flows naturally from the heading to the body text
-        12. If the input ends with a partial phrase or sentence, continue from that point without repeating the subject or topic
-        13. Always check for and remove any accidental repetition of the input text`;
+        const styleGuide = STYLE_INSTRUCTIONS[style] || STYLE_INSTRUCTIONS.natural;
+
+        // Keep only the most recent ~3000 chars for fast, low-budget context
+        const contextWindow = prompt.length > 3000 ? prompt.slice(-3000) : prompt;
+
+        const systemInstruction = `You are Snap, an intelligent inline writing copilot embedded inside a rich-text editor.
+Your sole job is to seamlessly continue the user's text from the exact character where their cursor sits.
+
+Strict rules:
+1. Output ONLY the continuation text — never repeat, echo, or paraphrase any part of the user's existing text.
+2. Never wrap your output in quotes, markdown fences, or meta-commentary.
+3. Spacing & word boundaries:
+   - If the text ends mid-word (e.g. "implem"), complete that word immediately with NO leading space (e.g. "entation of...").
+   - If the text ends with a complete word and NO trailing space, begin with a single leading space if the next token is a word.
+   - If the text already ends with a space or newline, do NOT add an extra leading space.
+4. Line & paragraph flow:
+   - Continue inline on the SAME line/sentence by default.
+   - Only start on a new line if the text ends with a standalone heading/title or a completed paragraph where a new paragraph is clearly needed.
+5. Length & quality:
+   - Write 1 to 3 natural, high-signal sentences that move the thought forward.
+   - Maintain factual accuracy and logical coherence.
+6. Writing style: ${styleGuide}`;
 
         const response = await ai.models.generateContentStream({
-            model: "gemini-2.0-flash",
+            model: "gemini-3.5-flash-lite",
             contents: [
                 {
                     role: "user",
-                    parts: [{ text: `${systemPrompt}\n\nComplete this text (DO NOT repeat any part of it): "${prompt}"` }]
+                    parts: [{ text: contextWindow }]
                 }
             ],
-            generationConfig: {
-                temperature: 0.2,
-                topK: 10,
-                topP: 0.7,
-                maxOutputTokens: 1024,
+            config: {
+                systemInstruction,
+                temperature: 0.35,
+                topK: 25,
+                topP: 0.85,
+                maxOutputTokens: 300,
             }
         });
 
@@ -48,32 +66,24 @@ export async function POST(req) {
 
         (async () => {
             try {
+                let isFirstChunk = true;
                 for await (const chunk of response) {
-                    const text = chunk.text;
+                    let text = chunk.text;
+                    if (!text) continue;
+
+                    if (isFirstChunk) {
+                        isFirstChunk = false;
+                        // Guard against accidental echo of the prompt's tail
+                        if (text.startsWith(contextWindow)) {
+                            text = text.slice(contextWindow.length);
+                        }
+                        if (contextWindow.endsWith(' ') && text.startsWith(' ')) {
+                            text = text.slice(1);
+                        }
+                    }
+
                     if (text) {
-                        let completedText = text.trim();
-
-                        if (prompt.endsWith(' ') && completedText.startsWith(' ')) {
-                            completedText = completedText.slice(1);
-                        }
-
-                        const words = prompt.split(' ');
-                        const lastWord = words[words.length - 1];
-
-                        if (completedText.toLowerCase().startsWith(lastWord.toLowerCase())) {
-                            completedText = completedText.slice(lastWord.length).trim();
-                        }
-
-                        if (completedText.toLowerCase().startsWith(prompt.toLowerCase())) {
-                            completedText = completedText.slice(prompt.length).trim();
-                        }
-
-                        const firstWord = completedText.split(' ')[0];
-                        if (firstWord && firstWord.toLowerCase() === lastWord.toLowerCase()) {
-                            completedText = completedText.slice(firstWord.length).trim();
-                        }
-
-                        await writer.write(encoder.encode(JSON.stringify({ text: completedText }) + '\n'));
+                        await writer.write(encoder.encode(JSON.stringify({ text }) + '\n'));
                     }
                 }
             } catch (error) {

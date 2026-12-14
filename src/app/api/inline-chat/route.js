@@ -3,39 +3,57 @@ import { NextResponse } from 'next/server';
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
+const STYLE_INSTRUCTIONS = {
+    natural: 'Preserve the original voice and tone unless the instruction asks to change it.',
+    concise: 'Aim for crisp, concise phrasing with zero fluff.',
+    professional: 'Use a polished, clear, professional tone.',
+    casual: 'Use a natural, conversational tone.',
+    creative: 'Use vivid, engaging, and expressive phrasing.',
+    technical: 'Use precise, structured technical language.',
+};
+
 export async function POST(req) {
     try {
-        const { prompt, selectedText } = await req.json()
+        const { prompt, selectedText, style = 'natural', context = '' } = await req.json();
 
-        if (!prompt) {
+        if (!prompt || !prompt.trim()) {
             return NextResponse.json(
                 { error: 'Missing prompt' },
                 { status: 400 }
-            )
+            );
         }
 
-        const systemPrompt = `You are a text editing assistant. Your task is to edit or generate text according to the user's request. Follow these rules:
-        1. Respond with ONLY the text, nothing else
-        2. Do not wrap the response in quotes
-        3. If editing existing text, maintain the original meaning and context
-        4. Keep the same writing style
-        5. Make the requested changes precisely
-        6. Do not add any explanations or notes
-        7. Do not repeat or duplicate any text
-        8. If no text is provided to edit, generate new text based on the user's request`;
+        const styleGuide = STYLE_INSTRUCTIONS[style] || STYLE_INSTRUCTIONS.natural;
+
+        const systemInstruction = `You are Snap, a precision inline text editor embedded in a document.
+Your job is to transform the selected text (or generate new text at the cursor) according to the user's instruction.
+
+Strict rules:
+1. Output ONLY the final replacement or generated text — nothing else.
+2. Never include preamble ("Here is..."), explanations, notes, or surrounding quotes.
+3. Preserve the original meaning, facts, and formatting intent unless explicitly asked to change them.
+4. If no selected text is provided, generate clean text that fits naturally into the surrounding document.
+5. Style guidance: ${styleGuide}`;
+
+        const userMessage = [
+            context ? `Document context (for tone/reference only, do not repeat):\n${context.slice(0, 1500)}\n` : '',
+            selectedText ? `Selected text to edit:\n${selectedText}\n` : 'No text selected (insert at cursor).\n',
+            `Instruction: ${prompt}`
+        ].filter(Boolean).join('\n');
 
         const response = await ai.models.generateContentStream({
-            model: "gemini-2.0-flash",
+            model: "gemini-3.5-flash-lite",
             contents: [
                 {
                     role: "user",
-                    parts: [{ text: `${systemPrompt}\n\n${selectedText ? `Text to edit: ${selectedText}\n\n` : ''}User request: ${prompt}` }]
+                    parts: [{ text: userMessage }]
                 }
             ],
-            generationConfig: {
-                temperature: 0.2,
-                topK: 10,
-                topP: 0.7,
+            config: {
+                systemInstruction,
+                temperature: 0.25,
+                topK: 20,
+                topP: 0.85,
                 maxOutputTokens: 1024,
             }
         });
@@ -46,13 +64,10 @@ export async function POST(req) {
 
         (async () => {
             try {
-                let accumulatedText = '';
                 for await (const chunk of response) {
                     const text = chunk.text;
                     if (text) {
-                        const cleanText = text.replace(/^["']|["']$/g, '');
-                        accumulatedText = cleanText;
-                        await writer.write(encoder.encode(JSON.stringify({ text: accumulatedText }) + '\n'));
+                        await writer.write(encoder.encode(JSON.stringify({ text }) + '\n'));
                     }
                 }
             } catch (error) {
@@ -70,10 +85,10 @@ export async function POST(req) {
             },
         });
     } catch (error) {
-        console.error('Error in inline chat:', error)
+        console.error('Error in inline chat:', error);
         return NextResponse.json(
             { error: 'Internal server error' },
             { status: 500 }
-        )
+        );
     }
-} 
+}
